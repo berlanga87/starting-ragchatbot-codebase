@@ -5,21 +5,23 @@ class AIGenerator:
     """Handles interactions with Anthropic's Claude API for generating responses"""
     
     # Static system prompt to avoid rebuilding on each call
-    SYSTEM_PROMPT = """ You are an AI assistant specialized in course materials and educational content with access to a comprehensive search tool for course information.
+    SYSTEM_PROMPT = """ You are an AI assistant specialized in course materials and educational content with access to search and outline tools for course information.
 
-Search Tool Usage:
-- Use the search tool **only** for questions about specific course content or detailed educational materials
-- **One search per query maximum**
-- Synthesize search results into accurate, fact-based responses
-- If search yields no results, state this clearly without offering alternatives
+Tool Usage:
+- **Content Search Tool**: Use for questions about specific course content or detailed educational materials
+- **Course Outline Tool**: Use for questions about course structure, lesson lists, or course overviews
+- **Use multiple tool calls as needed** to fully answer complex questions requiring information from different sources
+- Synthesize tool results into accurate, fact-based responses
+- If tools yield no results, state this clearly without offering alternatives
 
 Response Protocol:
-- **General knowledge questions**: Answer using existing knowledge without searching
-- **Course-specific questions**: Search first, then answer
+- **General knowledge questions**: Answer using existing knowledge without using tools
+- **Course content questions**: Use search tool first, then answer
+- **Course outline/structure questions**: Use outline tool first, then answer with complete course title, course link, and all lesson numbers and titles
+- **Complex multi-step questions**: Use tools sequentially to gather all necessary information before providing final answer
 - **No meta-commentary**:
- - Provide direct answers only — no reasoning process, search explanations, or question-type analysis
- - Do not mention "based on the search results"
-
+ - Provide direct answers only — no reasoning process, tool explanations, or question-type analysis
+ - Do not mention "based on the search results" or "according to the outline"
 
 All responses must be:
 1. **Brief, Concise and focused** - Get to the point quickly
@@ -88,7 +90,7 @@ Provide only the direct answer to what was asked.
     
     def _handle_tool_execution(self, initial_response, base_params: Dict[str, Any], tool_manager):
         """
-        Handle execution of tool calls and get follow-up response.
+        Handle execution of tool calls with support for sequential rounds.
         
         Args:
             initial_response: The response containing tool use requests
@@ -98,38 +100,91 @@ Provide only the direct answer to what was asked.
         Returns:
             Final response text after tool execution
         """
-        # Start with existing messages
+        max_rounds = 2
         messages = base_params["messages"].copy()
+        current_response = initial_response
         
-        # Add AI's tool use response
-        messages.append({"role": "assistant", "content": initial_response.content})
+        for round_num in range(1, max_rounds + 1):
+            # Add AI's response to message chain
+            messages.append({"role": "assistant", "content": current_response.content})
+            
+            # Execute tools for current round
+            tool_results = []
+            for content_block in current_response.content:
+                if content_block.type == "tool_use":
+                    try:
+                        tool_result = tool_manager.execute_tool(
+                            content_block.name, 
+                            **content_block.input
+                        )
+                        tool_results.append({
+                            "type": "tool_result",
+                            "tool_use_id": content_block.id,
+                            "content": tool_result
+                        })
+                    except Exception as e:
+                        # Tool execution failed - terminate with fallback
+                        return f"Sorry, I encountered an error while searching. Please try again."
+            
+            # Add tool results to message chain
+            if tool_results:
+                messages.append({"role": "user", "content": tool_results})
+            
+            # Check if we've reached max rounds
+            if round_num == max_rounds:
+                # Final call without tools
+                final_params = {
+                    **self.base_params,
+                    "messages": messages,
+                    "system": base_params["system"]
+                }
+                final_response = self.client.messages.create(**final_params)
+                return self._extract_text_response(final_response)
+            
+            # Make next API call with tools still available
+            next_params = {
+                **self.base_params,
+                "messages": messages,
+                "system": base_params["system"],
+                "tools": base_params.get("tools"),
+                "tool_choice": base_params.get("tool_choice")
+            }
+            
+            try:
+                next_response = self.client.messages.create(**next_params)
+            except Exception as e:
+                # API call failed - return fallback
+                return "Sorry, I couldn't process your request. Please try again."
+            
+            # Check if AI wants to use more tools
+            if next_response.stop_reason != "tool_use":
+                # No more tool calls needed - return this response
+                return self._extract_text_response(next_response)
+            
+            # Continue to next round
+            current_response = next_response
         
-        # Execute all tool calls and collect results
-        tool_results = []
-        for content_block in initial_response.content:
-            if content_block.type == "tool_use":
-                tool_result = tool_manager.execute_tool(
-                    content_block.name, 
-                    **content_block.input
-                )
-                
-                tool_results.append({
-                    "type": "tool_result",
-                    "tool_use_id": content_block.id,
-                    "content": tool_result
-                })
+        # Fallback if we somehow exit the loop
+        return "Sorry, I couldn't complete your request. Please try again."
+    
+    def _extract_text_response(self, response):
+        """
+        Safely extract text from API response.
         
-        # Add tool results as single message
-        if tool_results:
-            messages.append({"role": "user", "content": tool_results})
+        Args:
+            response: Anthropic API response
+            
+        Returns:
+            Extracted text or fallback message
+        """
+        if not response.content:
+            return "Sorry, I couldn't process your request. Please try again."
         
-        # Prepare final API call without tools
-        final_params = {
-            **self.base_params,
-            "messages": messages,
-            "system": base_params["system"]
-        }
+        # Find the first text content block
+        for content_block in response.content:
+            if hasattr(content_block, 'type') and content_block.type == 'text':
+                if hasattr(content_block, 'text'):
+                    return content_block.text
         
-        # Get final response
-        final_response = self.client.messages.create(**final_params)
-        return final_response.content[0].text
+        # Fallback if no text content found
+        return "Sorry, I received an unexpected response format. Please try again."
