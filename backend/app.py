@@ -40,10 +40,15 @@ class QueryRequest(BaseModel):
     query: str
     session_id: Optional[str] = None
 
+class Source(BaseModel):
+    """Model for a source with optional link"""
+    title: str
+    url: Optional[str] = None
+
 class QueryResponse(BaseModel):
     """Response model for course queries"""
     answer: str
-    sources: List[str]
+    sources: List[Source]
     session_id: str
 
 class CourseStats(BaseModel):
@@ -65,12 +70,24 @@ async def query_documents(request: QueryRequest):
         # Process query using RAG system
         answer, sources = rag_system.query(request.query, session_id)
         
+        # Convert source objects to Source models
+        source_models = []
+        for source in sources:
+            if isinstance(source, dict):
+                source_models.append(Source(title=source.get("title", "Unknown"), url=source.get("url")))
+            else:
+                # Fallback for old string format
+                source_models.append(Source(title=str(source), url=None))
+        
         return QueryResponse(
             answer=answer,
-            sources=sources,
+            sources=source_models,
             session_id=session_id
         )
     except Exception as e:
+        print(f"Error in query endpoint: {str(e)}")
+        import traceback
+        traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/courses", response_model=CourseStats)
