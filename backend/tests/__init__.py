@@ -3,7 +3,7 @@ Test suite for the RAG chatbot system.
 
 This module contains comprehensive tests for:
 - CourseSearchTool functionality
-- AIGenerator API integration  
+- AIGenerator API integration
 - RAG System end-to-end behavior
 - Vector Store operations
 

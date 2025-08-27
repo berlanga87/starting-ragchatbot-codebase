@@ -19,8 +19,32 @@ cd backend && uv run uvicorn app:app --reload --port 8000
 # Install dependencies
 uv sync
 
+# Install dev dependencies (includes code quality tools)
+uv sync --group dev
+
 # Run any Python module
 uv run [module_name]
+```
+
+### Code Quality Tools
+
+```bash
+# Auto-format code (isort + black)
+uv run isort backend/ main.py
+uv run black backend/ main.py
+
+# Run linting
+uv run flake8 backend/ main.py
+
+# Run type checking  
+uv run mypy backend/ main.py
+
+# Run tests
+uv run pytest backend/tests/ -v
+
+# Convenient Python scripts for quality checks
+python format_code.py   # Auto-format all code
+python check_quality.py # Run all quality checks
 ```
 
 ### Environment Setup
@@ -80,4 +104,5 @@ docs/                  # Course material documents
 - Course documents loaded from `docs/` folder on startup
 - Web interface available at `http://localhost:8000`
 - API docs at `http://localhost:8000/docs`
-- No test framework currently configured
+- Code quality tools configured: Black, isort, flake8, mypy, pytest
+- Run `python check_quality.py` before committing changes
